@@ -2406,9 +2406,10 @@ impl Canvases {
     /// False: the target is gone (nothing drawn).
     fn draw_batch(&mut self, run: &[Cmd]) -> bool {
         let Some(id) = run.first().and_then(|c| c.batch_target()) else { return false };
-        if !self.map.contains_key(&id) {
-            return false;
-        }
+        let Some(target) = self.map.get_mut(&id) else { return false };
+        // As apply does for a single draw: the canvas is no longer known to be clear. Without this the page's next
+        // clearRect was skipped and the old picture stayed under the new one (map chunks showing another chunk's walls).
+        target.clear = false;
         // Canvas sources get the block map draw_canvas builds for a 1:1 blit.
         for c in run {
             if let Cmd::DrawCanvas { src, .. } = c {
@@ -3178,6 +3179,22 @@ pub fn op_font_count(state: &mut OpState) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A clearRect after a run of drawImage calls drawn together clears the canvas (a canvas made clear is flagged,
+    /// and a clearRect on a flagged canvas is skipped: draw_batch must take the flag off).
+    #[test]
+    fn clear_after_a_batch_clears() {
+        let mut cs = Canvases::default();
+        Cmd::Create { id: 1, w: 64, h: 64 }.apply(&mut cs, None);
+        Cmd::Create { id: 2, w: 64, h: 64 }.apply(&mut cs, None);
+        Cmd::FillRect { id: 2, x: 0.0, y: 0.0, w: 64.0, h: 64.0 }.apply(&mut cs, None);
+        let run: Vec<Cmd> = (0..BATCH_MIN).map(|i| Cmd::DrawCanvas { id: 1, src: 2, r: [0.0, 0.0, 8.0, 8.0, i as f32 * 8.0, 0.0, 8.0, 8.0] }).collect();
+        assert!(cs.draw_batch(&run));
+        let ink = |cs: &Canvases| cs.get(1).unwrap().pixmap.data().iter().any(|&b| b != 0);
+        assert!(ink(&cs), "the batch drew");
+        Cmd::ClearRect { id: 1, x: 0.0, y: 0.0, w: 64.0, h: 64.0 }.apply(&mut cs, None);
+        assert!(!ink(&cs), "clearRect cleared it");
+    }
 
     /// demultiply's reciprocal multiply gives the per-byte (c * 255 + a / 2) / a (capped at 255) it replaced,
     /// for every color byte and alpha, valid premultiplied pixels or not.
